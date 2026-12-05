@@ -91,6 +91,65 @@ async function run(){
       assert.equal(state.party[1].id,"mizulet");
       assert.match(await page.locator("#journalText").textContent(),/Mizulet is in the field guide/);
     });
+    async function encounter(page, {hp=25,xp=0,balls=5,throwRoll=0,known=false,extra=false}={}) {
+      await page.addInitScript(({key,hp,xp,balls,throwRoll,known,extra})=>{
+        const party=[{id:"pipkin",level:3,hp,xp}];
+        if(extra) party.push({id:"cindot",level:3,hp:25,xp:0});
+        const caught=known?["pipkin","mizulet","cindot","pebblit","zappip","bloomoth"]:party.map(p=>p.id);
+        localStorage.setItem(key,JSON.stringify({x:13,y:10,party,balls,caught}));
+        const stream=known?[0,0,0,throwRoll]:[0,0,0,0,throwRoll];
+        Math.random=()=>stream.shift()??0;
+      },{key,hp,xp,balls,throwRoll,known,extra});
+      await page.goto(origin);
+      await page.keyboard.press("ArrowRight");
+      await visible(page,"#battleControls");
+    }
+    await scenario("a missed sphere spends one, permits a reply, and Escape leaves",async page=>{
+      await encounter(page,{throwRoll:.99});
+      await page.keyboard.press("2");
+      await page.locator("#battlePromptText").getByText(/gentle bump/).waitFor();
+      let state=await saved(page);
+      assert.equal(state.balls,4);assert.equal(state.caught.length,1);
+      assert.ok(state.party[0].hp<25);
+      await page.keyboard.press("Escape");
+      await visible(page,"#battleControls",false);
+      assert.match(await page.locator("#journalText").textContent(),/waved and slipped back/);
+    });
+    await scenario("winning a wild battle levels up an experienced companion",async page=>{
+      await encounter(page,{xp:20});
+      for(let i=0;i<5&&await page.locator("#battleControls").isVisible();i++){
+        await page.locator("#attackButton").click();
+        await page.waitForFunction(()=>document.querySelector("#battleControls").hidden||!document.querySelector("#attackButton").disabled);
+      }
+      await visible(page,"#battleControls",false);
+      assert.equal((await saved(page)).party[0].level,4);
+      assert.match(await page.locator("#journalText").textContent(),/grew to level 4/);
+    });
+    await scenario("a missed sphere can trigger hut recovery",async page=>{
+      await encounter(page,{hp:1,throwRoll:.99});
+      await page.keyboard.press("2");
+      await visible(page,"#battleControls",false);
+      const state=await saved(page);
+      assert.deepEqual([state.x,state.y,state.balls,state.party[0].hp],[4,11,5,14]);
+      assert.match(await page.locator("#journalText").textContent(),/tired crew back to the hut/);
+    });
+    await scenario("an already known companion returns the sphere without a duplicate",async page=>{
+      await encounter(page,{known:true,hp:5});
+      await page.locator("#catchButton").click();
+      await visible(page,"#battleControls",false);
+      const state=await saved(page);
+      assert.equal(state.balls,5);assert.equal(state.party.length,1);assert.equal(state.party[0].hp,8);
+      assert.equal(state.caught.length,6);
+      assert.match(await page.locator("#journalText").textContent(),/satchel sphere came back/);
+    });
+    await scenario("a healthy reserve steps in when the lead faints",async page=>{
+      await encounter(page,{hp:1,throwRoll:.99,extra:true});
+      await page.keyboard.press("2");
+      await page.locator("#battlePromptText").getByText(/Cindot is ready/).waitFor();
+      const state=await saved(page);
+      assert.equal(state.active,1);assert.equal(state.party[0].hp,0);
+      await visible(page,"#battleControls");
+    });
   } finally {await browser.close();}
   const c=map.fileCoverageFor("game.ts");
   for(const [k,v] of Object.entries(c.toSummary().data)){
