@@ -150,6 +150,41 @@ async function run(){
       assert.equal(state.active,1);assert.equal(state.party[0].hp,0);
       await visible(page,"#battleControls");
     });
+    await scenario("a corrupt or obsolete crew is recovered before the next save",async page=>{
+      await page.addInitScript(key=>localStorage.setItem(key,"{damaged"),key);
+      await page.goto(origin);
+      await page.keyboard.press("ArrowRight");
+      assert.deepEqual((await saved(page)).caught,["pipkin"]);
+      await capture(page);
+      await page.addInitScript(key=>localStorage.setItem(key,JSON.stringify({party:[null,{id:"obsolete"}]})),key);
+      await page.reload();
+      await page.keyboard.press("ArrowRight");
+      assert.deepEqual((await saved(page)).party.map(x=>x.id),["pipkin"]);
+    });
+    await scenario("blocked storage does not stop walking or reaching the hut",async page=>{
+      await page.addInitScript(()=>{
+        Storage.prototype.getItem=()=>{throw Error("unavailable");};
+        Storage.prototype.setItem=()=>{throw Error("unavailable");};
+      });
+      await page.goto(origin);
+      await page.keyboard.press("e");
+      assert.match(await page.locator("#toast").textContent(),/hut is west/);
+      await page.keyboard.press("ArrowRight");
+      assert.equal(await page.locator("#coordinates").textContent(),"12, 12");
+    });
+    await scenario("changing lead on the trail and in battle uses the selected companion",async page=>{
+      await encounter(page,{extra:true,balls:0});
+      await page.keyboard.press("2");
+      assert.equal((await saved(page)).balls,0);
+      await page.locator("#partyList").getByRole("button",{name:/cindot/i}).click();
+      await page.waitForFunction(()=>!document.querySelector("#runButton").disabled);
+      assert.equal((await saved(page)).active,1);
+      await page.locator("#runButton").click();
+      await visible(page,"#battleControls",false);
+      await page.locator("#partyList").getByRole("button",{name:/pipkin/i}).click();
+      assert.equal((await saved(page)).active,0);
+      assert.match(await page.locator("#journalText").textContent(),/happy to lead/);
+    });
   } finally {await browser.close();}
   const c=map.fileCoverageFor("game.ts");
   for(const [k,v] of Object.entries(c.toSummary().data)){
