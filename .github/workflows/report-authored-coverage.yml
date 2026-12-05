@@ -17,6 +17,7 @@ jobs:
           node-version: '24'
       - run: npm ci --prefix .github/coverage --ignore-scripts --no-audit --no-fund
       - run: npm install --prefix "$RUNNER_TEMP/mosswood" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright@1.64.1
-      - run: "$RUNNER_TEMP/mosswood/node_modules/.bin/playwright" install --with-deps chromium
+      - run: |
+          "$RUNNER_TEMP/mosswood/node_modules/.bin/playwright" install --with-deps chromium
       - name: Exercise and measure the authored localhost app
         run: MOSSWOOD_PLAYWRIGHT="$RUNNER_TEMP/mosswood/node_modules/playwright" node .github/coverage/report.cjs
