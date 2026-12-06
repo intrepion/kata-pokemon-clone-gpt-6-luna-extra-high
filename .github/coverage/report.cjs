@@ -96,7 +96,7 @@ async function run(){
         const party=[{id:"pipkin",level:3,hp,xp}];
         if(extra) party.push({id:"cindot",level:3,hp:25,xp:0});
         const caught=known?["pipkin","mizulet","cindot","pebblit","zappip","bloomoth"]:party.map(p=>p.id);
-        localStorage.setItem(key,JSON.stringify({x:13,y:10,party,balls,caught}));
+        if (localStorage.getItem(key) === null) localStorage.setItem(key,JSON.stringify({x:13,y:10,party,balls,caught}));
         const stream=known?[0,0,0,throwRoll]:[0,0,0,0,throwRoll];
         Math.random=()=>stream.shift()??0;
       },{key,hp,xp,balls,throwRoll,known,extra});
@@ -124,6 +124,26 @@ async function run(){
       await visible(page,"#battleControls",false);
       assert.equal((await saved(page)).party[0].level,4);
       assert.match(await page.locator("#journalText").textContent(),/grew to level 4/);
+    });
+    await scenario("battle guards ignore walking and hut input; a win saves experience below level-up",async page=>{
+      await encounter(page);
+      const before=await saved(page);
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("e");
+      await visible(page,"#battleControls");
+      assert.deepEqual(await saved(page),before,"battle ignored walking and hut controls");
+      for(let i=0;i<5&&await page.locator("#battleControls").isVisible();i++){
+        await page.keyboard.press("1");
+        await page.waitForFunction(()=>document.querySelector("#battleControls").hidden||!document.querySelector("#attackButton").disabled);
+      }
+      await visible(page,"#battleControls",false);
+      const after=await saved(page);
+      assert.equal(after.party[0].level,before.party[0].level);
+      assert.ok(after.party[0].xp>before.party[0].xp);
+      assert.match(await page.locator("#journalText").textContent(),/earned a little trail experience/);
+      await capture(page);
+      await page.reload();
+      assert.equal((await saved(page)).party[0].xp,after.party[0].xp);
     });
     await scenario("a missed sphere can trigger hut recovery",async page=>{
       await encounter(page,{hp:1,throwRoll:.99});
