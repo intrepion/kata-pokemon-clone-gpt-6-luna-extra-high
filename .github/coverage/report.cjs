@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
+const { readFileSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const ts = require("typescript");
 const { createInstrumenter } = require("istanbul-lib-instrument");
@@ -35,7 +35,7 @@ async function saved(page) {return page.evaluate(key=>JSON.parse(localStorage.ge
 async function run(){
   await new Promise((resolve,reject)=>server.once("error",reject).listen(0,"127.0.0.1",resolve));
   const origin=`http://127.0.0.1:${server.address().port}`;
-  const browser=await chromium.launch();
+  const browser=await chromium.launch({chromiumSandbox:process.env.COVERAGE_LOCAL_SANDBOX==="1"});
   async function scenario(name,fn){
     const page=await browser.newPage({viewport:{width:1280,height:800}});
     const errors=[];page.on("pageerror",e=>errors.push(e.message));
@@ -91,15 +91,15 @@ async function run(){
       assert.equal(state.party[1].id,"mizulet");
       assert.match(await page.locator("#journalText").textContent(),/Mizulet is in the field guide/);
     });
-    async function encounter(page, {hp=25,xp=0,balls=5,throwRoll=0,known=false,extra=false}={}) {
-      await page.addInitScript(({key,hp,xp,balls,throwRoll,known,extra})=>{
-        const party=[{id:"pipkin",level:3,hp,xp}];
+    async function encounter(page, {level=3,hp=25,xp=0,balls=5,throwRoll=0,known=false,extra=false}={}) {
+      await page.addInitScript(({key,level,hp,xp,balls,throwRoll,known,extra})=>{
+        const party=[{id:"pipkin",level,hp,xp}];
         if(extra) party.push({id:"cindot",level:3,hp:25,xp:0});
         const caught=known?["pipkin","mizulet","cindot","pebblit","zappip","bloomoth"]:party.map(p=>p.id);
         if (localStorage.getItem(key) === null) localStorage.setItem(key,JSON.stringify({x:13,y:10,party,balls,caught}));
         const stream=known?[0,0,0,throwRoll]:[0,0,0,0,throwRoll];
         Math.random=()=>stream.shift()??0;
-      },{key,hp,xp,balls,throwRoll,known,extra});
+      },{key,level,hp,xp,balls,throwRoll,known,extra});
       await page.goto(origin);
       await page.keyboard.press("ArrowRight");
       await visible(page,"#battleControls");
@@ -205,7 +205,82 @@ async function run(){
       assert.equal((await saved(page)).active,0);
       assert.match(await page.locator("#journalText").textContent(),/happy to lead/);
     });
+    await scenario("a partial old save receives defaults and a healthy reserve can take over",async page=>{
+      await page.addInitScript(key=>localStorage.setItem(key,JSON.stringify({
+        active:0,party:[{id:"pipkin"},{id:"cindot",level:3,hp:21}],balls:3
+      })),key);
+      await page.goto(origin);
+      await page.locator("#partyList").getByRole("button",{name:/cindot/i}).click();
+      const state=await saved(page);
+      assert.deepEqual([state.x,state.y],[11,12]);
+      assert.equal(state.active,1);
+      assert.deepEqual(state.caught,["pipkin","cindot"]);
+      assert.deepEqual([state.party[0].level,state.party[0].hp,state.party[0].xp],[1,0,0]);
+      const announcement=await page.locator("#journalText").textContent();
+      await page.locator("#partyList").getByRole("button",{name:/cindot/i}).click();
+      assert.equal(await page.locator("#journalText").textContent(),announcement);
+    });
+    await scenario("a neutral attack ignores repeated actions while the response is pending",async page=>{
+      await page.clock.install();
+      await page.addInitScript(key=>{
+        localStorage.setItem(key,JSON.stringify({x:13,y:10,active:0,balls:5,caught:["cindot","pipkin"],party:[{id:"cindot",level:2,hp:21}]}));
+        Math.random=()=>0;
+      },key);
+      await page.goto(origin);
+      await page.keyboard.press("ArrowRight");
+      await visible(page,"#battleControls");
+      await page.keyboard.press("1");
+      assert.match(await page.locator("#battlePromptText").textContent(),/Cindot tried Candle Pop/);
+      await page.keyboard.press("1");
+      await page.keyboard.press("Escape");
+      await visible(page,"#battleControls");
+      assert.equal((await saved(page)).balls,5);
+      await page.clock.runFor(550);
+      assert.ok((await saved(page)).party[0].hp<21);
+      await page.keyboard.press("Escape");
+      await visible(page,"#battleControls",false);
+    });
+    await scenario("a fainted lead cannot attack and the response sends a healthy reserve out",async page=>{
+      await encounter(page,{hp:0,throwRoll:.99,extra:true});
+      assert.equal(await page.locator("#attackButton").isDisabled(),true);
+      await page.keyboard.press("1");
+      assert.equal((await saved(page)).active,0);
+      await page.keyboard.press("2");
+      await page.locator("#battlePromptText").getByText(/hurried out to help/).waitFor();
+      assert.equal((await saved(page)).active,1);
+      assert.equal((await saved(page)).party[0].hp,0);
+    });
+    await scenario("a solo fainted lead is brought back to the hut on a missed sphere",async page=>{
+      await encounter(page,{hp:0,throwRoll:.99});
+      await page.keyboard.press("2");
+      await visible(page,"#battleControls",false);
+      assert.deepEqual([(await saved(page)).x,(await saved(page)).y],[4,11]);
+      assert.match(await page.locator("#journalText").textContent(),/tired crew back/);
+    });
+    await scenario("a delayed response cannot modify a newly restarted walk",async page=>{
+      await page.clock.install();
+      await encounter(page,{throwRoll:.99});
+      await page.keyboard.press("2");
+      assert.equal((await saved(page)).balls,4);
+      await page.locator("#runButton").dispatchEvent("click");
+      await visible(page,"#battleControls");
+      page.once("dialog",d=>d.accept());
+      await page.locator("#resetButton").click();
+      await visible(page,"#battleControls",false);
+      const before=await saved(page);
+      await page.clock.runFor(800);
+      assert.deepEqual(await saved(page),before);
+      assert.deepEqual([before.x,before.y,before.balls],[11,12,5]);
+    });
+    await scenario("equal-level captures do not receive the stronger lead bonus",async page=>{
+      await encounter(page,{level:2,throwRoll:.20});
+      await page.keyboard.press("2");
+      await page.locator("#battlePromptText").getByText(/gentle bump/).waitFor();
+      assert.deepEqual((await saved(page)).caught,["pipkin"]);
+      assert.equal((await saved(page)).balls,4);
+    });
   } finally {await browser.close();}
+  if(process.env.COVERAGE_OUTPUT)writeFileSync(process.env.COVERAGE_OUTPUT,JSON.stringify(map.toJSON()));
   const c=map.fileCoverageFor("game.ts");
   for(const [k,v] of Object.entries(c.toSummary().data)){
     if(k==="lines"||k==="branches")console.log(`First-party app ${k}: ${v.covered}/${v.total} (${(100*v.covered/v.total).toFixed(2)}%)`);
